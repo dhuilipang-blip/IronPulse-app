@@ -3,12 +3,9 @@ import { NextRequest, NextResponse } from 'next/server'
 
 export async function POST(req: NextRequest) {
   try {
-    const apiKey = process.env.GEMINI_API_KEY
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim()
     if (!apiKey) {
-      return NextResponse.json(
-        { error: 'Falta configurar GEMINI_API_KEY en el archivo .env' },
-        { status: 500 }
-      )
+      return NextResponse.json({ error: 'Falta configurar GEMINI_API_KEY' }, { status: 500 })
     }
 
     const body = await req.json()
@@ -19,7 +16,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No se recibió ninguna imagen' }, { status: 400 })
     }
 
-    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '')
+    const cleanBase64 = imageBase64.replace(/^data:image\/[\w+.-]+;base64,/, '')
+
+    const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`)
+    const listData = await listRes.json()
+    const validModel = (listData.models || []).find(
+      (m: any) =>
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent') &&
+        m.name.includes('flash') &&
+        !m.name.includes('thinking') &&
+        !m.name.includes('tts') &&
+        !m.name.includes('image')
+    )?.name || 'models/gemini-2.0-flash'
 
     const prompt = `Eres un nutricionista deportivo experto. Analiza la comida que aparece en esta fotografía, estima las porciones visibles y responde ÚNICAMENTE con un objeto JSON válido (sin markdown, sin comillas invertidas, sin texto adicional) con esta estructura exacta:
 {
@@ -32,43 +41,29 @@ export async function POST(req: NextRequest) {
 }`
 
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/${validModel}:generateContent?key=${apiKey}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                {
-                  inline_data: {
-                    mime_type: mimeType,
-                    data: cleanBase64,
-                  },
-                },
-              ],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.2,
-          },
+          contents: [{
+            parts: [
+              { text: prompt },
+              { inline_data: { mime_type: mimeType, data: cleanBase64 } },
+            ],
+          }],
+          generationConfig: { temperature: 0.2 },
         }),
       }
     )
 
+    const data = await res.json()
     if (!res.ok) {
-      const errText = await res.text()
-      console.error('GEMINI_FOOD_ERROR:', errText)
-      return NextResponse.json(
-        { error: 'No se pudo analizar la foto con Gemini. Revisa tu GEMINI_API_KEY.' },
-        { status: 502 }
-      )
+      console.error('GEMINI_FOOD_ERROR:', JSON.stringify(data))
+      return NextResponse.json({ error: data?.error?.message || 'Error de Gemini' }, { status: 500 })
     }
 
-    const data = await res.json()
-    const rawText: string =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}'
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || ''
     const jsonMatch = rawText.match(/\{[\s\S]*\}/)
     const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawText)
 
@@ -81,9 +76,6 @@ export async function POST(req: NextRequest) {
     })
   } catch (e) {
     console.error('ANALYZE_FOOD_EXCEPTION:', e)
-    return NextResponse.json(
-      { error: 'Error procesando la fotografía de la comida' },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: 'Error procesando la fotografía de la comida' }, { status: 500 })
   }
 }
